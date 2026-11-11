@@ -278,16 +278,7 @@ fn minimizing_pauses_capture_without_closing_the_session() {
     f.double_roundtrip(client);
     assert!(!session_data.lock().unwrap().stopped);
     let (width, height) = session_data.lock().unwrap().size.unwrap();
-    let before = ipc_casts(&mut f, &socket);
-    assert_eq!(before.len(), 1);
-    assert_eq!(
-        before[0].target,
-        CastTarget::Window {
-            id: window_id.get()
-        }
-    );
-    assert!(before[0].is_active);
-
+    assert!(ipc_casts(&mut f, &socket).is_empty());
     let (frame, frame_data) = capture_frame(
         &mut f,
         client,
@@ -309,6 +300,16 @@ fn minimizing_pauses_capture_without_closing_the_session() {
     );
     assert!(f.niri().image_copy_sessions[0].pending_frame.is_some());
     assert!(frame_data.lock().unwrap().failed.is_none());
+
+    let before = ipc_casts(&mut f, &socket);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].target,
+        CastTarget::Window {
+            id: window_id.get()
+        }
+    );
+    assert!(before[0].is_active);
 
     f.client(client)
         .window(&surface)
@@ -510,7 +511,26 @@ fn cursor_capture_sessions_survive_minimization() {
         f.double_roundtrip(client);
         assert!(!session_data.lock().unwrap().stopped);
         let size = session_data.lock().unwrap().size.unwrap();
-        assert!(size.0 > 1 && size.1 > 1);
+        if initially_minimized {
+            // Cursor constraints are renegotiated on the first frame after restore.
+            let (frame, data) = capture_frame(
+                &mut f,
+                client,
+                &session,
+                &shm,
+                size,
+                wl_shm::Format::Argb8888,
+            );
+            assert_eq!(
+                data.lock().unwrap().failed,
+                Some(WEnum::Value(
+                    ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints
+                ))
+            );
+            frame.destroy();
+        }
+        let restored_size = session_data.lock().unwrap().size.unwrap();
+        assert!(restored_size.0 > 1 && restored_size.1 > 1);
 
         f.client(client).window(&surface).attach_null();
         f.client(client).window(&surface).commit();

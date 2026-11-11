@@ -20,6 +20,7 @@ use niri_ipc::{
     Action, Event, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request, Response,
     Timestamp, WindowLayout, Workspace,
 };
+use smithay::backend::input::InputTime;
 use smithay::desktop::layer_map_for_output;
 use smithay::input::pointer::{
     CursorIcon, CursorImageStatus, Focus, GrabStartData as PointerGrabStartData,
@@ -486,7 +487,9 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
                 // Make sure some logic like workspace clean-up has a chance to run before doing
                 // actions.
                 state.niri.advance_animations();
-                state.do_action(action, false);
+                // This action didn't come from an input, so just use the current time.
+                let time = InputTime::now();
+                state.do_action(action, false, time);
                 let _ = tx.send_blocking(());
             });
 
@@ -1010,18 +1013,39 @@ impl State {
         //
         // Unlike wlr-screencopy, a session is an explicit protocol object, so
         // the cast lifetime is tied to it. Dead sessions are already dropped by
-        // refresh_image_copy_capture(), which runs before this.
+        // refresh_image_copy_capture(), which runs before this. Sessions which
+        // have requested only one frame are screenshots, not casts.
         let output_sessions = self
             .niri
             .image_copy_sessions
             .iter()
-            .map(|s| (s.session_id, s.stream_id, s.session.source(), s.credentials));
+            .filter(|s| s.is_cast())
+            .map(|s| {
+                (
+                    niri_ipc::CastKind::ExtImageCopyCapture,
+                    s.session_id,
+                    s.stream_id,
+                    s.session.source(),
+                    s.credentials,
+                )
+            });
         let cursor_sessions = self
             .niri
             .image_copy_cursor_sessions
             .iter()
-            .map(|s| (s.session_id, s.stream_id, s.session.source(), s.credentials));
-        for (session_id, stream_id, source, credentials) in output_sessions.chain(cursor_sessions) {
+            .filter(|s| s.is_cast())
+            .map(|s| {
+                (
+                    niri_ipc::CastKind::ExtImageCopyCaptureCursor,
+                    s.session_id,
+                    s.stream_id,
+                    s.session.source(),
+                    s.credentials,
+                )
+            });
+        for (kind, session_id, stream_id, source, credentials) in
+            output_sessions.chain(cursor_sessions)
+        {
             let (target, is_active) = if let Some(output) = source_output(&source) {
                 (
                     niri_ipc::CastTarget::Output {
@@ -1038,7 +1062,7 @@ impl State {
                     !mapped.is_minimized(),
                 )
             } else {
-                continue;
+                (niri_ipc::CastTarget::Nothing {}, false)
             };
 
             let stream_id = stream_id.get();
@@ -1052,7 +1076,7 @@ impl State {
                 let cast = niri_ipc::Cast {
                     session_id: session_id.get(),
                     stream_id,
-                    kind: niri_ipc::CastKind::ExtImageCopyCapture,
+                    kind,
                     target,
                     is_dynamic_target: false,
                     is_active,
@@ -1076,6 +1100,24 @@ impl State {
             state.apply(event.clone());
             server.send_event(event);
         }
+    }
+
+    pub fn ipc_refresh_touchpad(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let mut state = server.event_stream_state.borrow_mut();
+        let state = &mut state.touchpad;
+        let on = !self.niri.touchpad_disabled_by_toggle;
+
+        if state.on == on {
+            return;
+        }
+
+        let event = Event::TouchpadToggled { on };
+        state.apply(event.clone());
+        server.send_event(event);
     }
 
     pub fn ipc_config_loaded(&mut self, failed: bool) {

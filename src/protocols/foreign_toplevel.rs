@@ -29,6 +29,7 @@ use smithay::wayland::shell::xdg::{
     ToplevelState, ToplevelStateSet, XdgToplevelSurfaceRoleAttributes
 };
 
+use crate::handlers::image_copy_capture::WindowSourceMappedId;
 use crate::niri::State;
 use crate::protocols::EmptyData;
 use crate::window::mapped::MappedId;
@@ -551,17 +552,17 @@ where
                 toplevel_handle,
             } => {
                 let protocol_state = state.foreign_toplevel_manager_state();
-                let surface = protocol_state
+                let identifier = protocol_state
                     .toplevels
                     .iter()
                     .find(|(_, data)| data.ext_list_instances.contains(&toplevel_handle))
-                    .map(|(surface, _)| surface.clone());
+                    .map(|(_, data)| data.identifier);
 
                 let capture_source = ImageCaptureSource::new();
-                if let Some(surface) = surface {
+                if let Some(i) = identifier {
                     capture_source
                         .user_data()
-                        .insert_if_missing(|| surface.downgrade());
+                        .insert_if_missing(|| WindowSourceMappedId(i));
                 }
 
                 let source = data_init.init(
